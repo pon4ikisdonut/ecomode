@@ -72,8 +72,8 @@ fn apply_payload_root(payload: &ApplyPayload) -> bool {
             Ok(()) => {}
             Err(e) => {
                 let code = e.raw_os_error();
-                // ENODATA (61), EPERM (1), EACCES (13) on optional sysfs like BIOS-locked RAPL
-                if item.optional && matches!(code, Some(61) | Some(1) | Some(13)) {
+                // ENODATA (61), EPERM (1), EACCES (13), ENOSYS (38), EOPNOTSUPP (95) on optional sysfs
+                if item.optional && matches!(code, Some(61) | Some(1) | Some(13) | Some(38) | Some(95)) {
                     if !rapl_warned && item.path.contains("intel-rapl") {
                         eprintln!(
                             "{}",
