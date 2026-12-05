@@ -1,0 +1,3 @@
+#!/bin/sh
+/usr/local/bin/ecomode on || exit 1
+exec pause

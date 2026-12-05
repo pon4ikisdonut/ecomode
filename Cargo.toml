@@ -1,0 +1,10 @@
+[package]
+name = "ecomode"
+version = "0.2.0"
+edition = "2021"
+description = "CLI utility to limit CPU and GPU power consumption on Linux (Intel, AMD, NVIDIA, ARM)"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

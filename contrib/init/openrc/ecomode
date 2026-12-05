@@ -1,0 +1,20 @@
+#!/sbin/openrc-run
+
+name="ecomode"
+description="EcoMode CPU/GPU Power Saver"
+
+depend() {
+    after localmount
+}
+
+start() {
+    ebegin "Enabling EcoMode"
+    /usr/local/bin/ecomode on
+    eend $?
+}
+
+stop() {
+    ebegin "Disabling EcoMode"
+    /usr/local/bin/ecomode off
+    eend $?
+}

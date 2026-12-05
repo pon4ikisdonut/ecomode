@@ -1,0 +1,12 @@
+[Unit]
+Description=EcoMode CPU/GPU Power Saver
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/ecomode on
+ExecStop=/usr/local/bin/ecomode off
+
+[Install]
+WantedBy=multi-user.target

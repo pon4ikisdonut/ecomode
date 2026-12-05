@@ -1,0 +1,5 @@
+type            = scripted
+command         = /usr/local/bin/ecomode on
+stop-command    = /usr/local/bin/ecomode off
+depends-on      = local.target
+smooth-recovery = true
