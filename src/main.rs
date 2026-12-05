@@ -7,6 +7,7 @@ use config::{
 };
 use hw::cpu::{
     build_cpu_default_restore, build_cpu_eco_payload, capture_cpu_snapshot, get_cpu_info, CpuInfo,
+    CpuPower,
 };
 use hw::gpu::{
     build_gpu_default_restore, build_gpu_eco_payload, capture_gpu_snapshot, discover_gpus,
@@ -397,6 +398,30 @@ fn cmd_status() -> ExitCode {
         println!("  Power Limit (cpu_pl): через ryzenadj");
     }
 
+    let power_str = match cpu.power {
+        CpuPower::Watts(w) => format!("{w} W"),
+        CpuPower::NeedsRoot => dim("нужен sudo (RAPL)").to_string(),
+        CpuPower::Unavailable => "?".to_string(),
+    };
+    let temp_str = cpu
+        .temp_c
+        .map(|t| format!("{t}°C"))
+        .unwrap_or_else(|| "?".to_string());
+    println!("  Потребление / Temp:   {power_str} | {temp_str}");
+
+    if matches!(cpu.driver.as_deref(), Some("intel_cpufreq" | "acpi-cpufreq"))
+        && cpu
+            .policies
+            .first()
+            .and_then(|p| p.cur_governor.as_deref())
+            == Some("powersave")
+    {
+        println!(
+            "{}",
+            yellow("  (!) На драйвере intel_cpufreq/acpi-cpufreq governor 'powersave' фиксирует минимальную частоту (800 MHz).\n      Чтобы CPU разгонялся до лимита cpu_freq, выполни: ecomode cpu_gov schedutil")
+        );
+    }
+
     if !gpus.is_empty() {
         println!("\n{}:", bold(&cyan("GPU")));
     }
@@ -690,7 +715,7 @@ fn main() -> ExitCode {
         "on" => cmd_on(),
         "off" => cmd_off(),
         "toggle" => cmd_toggle(),
-        "status" => cmd_status(),
+        "status" | "stats" => cmd_status(),
         "config" => cmd_config(&args[1..]),
         key if is_valid_key(key) => {
             if args.len() != 2 {

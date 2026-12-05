@@ -1,7 +1,10 @@
 use crate::config::{ApplyPayload, Config, RyzenAdjCmd, SysWrite};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
 
 pub fn read_sys(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
@@ -30,6 +33,13 @@ pub struct PolicyInfo {
 }
 
 #[derive(Debug, Clone)]
+pub enum CpuPower {
+    Watts(f64),
+    NeedsRoot,
+    Unavailable,
+}
+
+#[derive(Debug, Clone)]
 pub struct CpuInfo {
     pub arch: String,
     pub cores: usize,
@@ -44,6 +54,8 @@ pub struct CpuInfo {
     pub rapl_enabled: bool,
     pub rapl_limit_w: Option<f64>,
     pub has_ryzenadj: bool,
+    pub temp_c: Option<f64>,
+    pub power: CpuPower,
 }
 
 fn find_cpufreq_dirs() -> Vec<PathBuf> {
@@ -154,6 +166,9 @@ pub fn get_cpu_info() -> CpuInfo {
         None
     };
 
+    let temp_c = find_cpu_temp_c();
+    let power = find_cpu_power(has_rapl.then_some(&rapl_dir));
+
     CpuInfo {
         arch: std::env::consts::ARCH.to_string(),
         cores: count_online_cores(),
@@ -172,7 +187,107 @@ pub fn get_cpu_info() -> CpuInfo {
         rapl_enabled,
         rapl_limit_w,
         has_ryzenadj: command_exists("ryzenadj"),
+        temp_c,
+        power,
     }
+}
+
+fn find_cpu_temp_c() -> Option<f64> {
+    let preferred = [
+        "coretemp",
+        "k10temp",
+        "zenpower",
+        "cpu_thermal",
+        "soc_thermal",
+        "bcm2835_thermal",
+        "acpitz",
+    ];
+    let mut best_rank = usize::MAX;
+    let mut best_temp: Option<f64> = None;
+
+    if let Ok(entries) = fs::read_dir("/sys/class/hwmon") {
+        for entry in entries.filter_map(|e| e.ok()) {
+            let dir = entry.path();
+            let Some(name) = read_sys(dir.join("name")) else {
+                continue;
+            };
+            if let Some(rank) = preferred.iter().position(|&p| p == name) {
+                if rank < best_rank {
+                    if let Some(mc) = read_sys(dir.join("temp1_input"))
+                        .and_then(|s| s.parse::<i64>().ok())
+                    {
+                        best_rank = rank;
+                        best_temp = Some((mc as f64 / 1000.0 * 10.0).round() / 10.0);
+                    }
+                }
+            }
+        }
+    }
+    if best_temp.is_some() {
+        return best_temp;
+    }
+
+    // Fallback for ARM SBCs exposing only thermal_zone0
+    read_sys("/sys/class/thermal/thermal_zone0/temp")
+        .and_then(|s| s.parse::<i64>().ok())
+        .map(|mc| (mc as f64 / 1000.0 * 10.0).round() / 10.0)
+}
+
+fn find_cpu_power(rapl_dir: Option<&PathBuf>) -> CpuPower {
+    // 1. Check world-readable hwmon power sensors (AMD amd_energy / zenergy / zenpower)
+    if let Ok(entries) = fs::read_dir("/sys/class/hwmon") {
+        for entry in entries.filter_map(|e| e.ok()) {
+            let dir = entry.path();
+            let Some(name) = read_sys(dir.join("name")) else {
+                continue;
+            };
+            if matches!(name.as_str(), "amd_energy" | "zenergy" | "zenpower" | "coretemp") {
+                if let Some(uw) = read_sys(dir.join("power1_input"))
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    return CpuPower::Watts((uw as f64 / 1_000_000.0 * 10.0).round() / 10.0);
+                }
+            }
+        }
+    }
+
+    // 2. Fallback to intel-rapl energy_uj (requires root on kernels >= 5.10 due to PLATYPUS)
+    if let Some(rapl) = rapl_dir {
+        let energy_path = rapl.join("energy_uj");
+        if energy_path.exists() {
+            match fs::read_to_string(&energy_path) {
+                Ok(s1) => {
+                    if let Ok(e1) = s1.trim().parse::<u64>() {
+                        let t1 = Instant::now();
+                        thread::sleep(Duration::from_millis(150));
+                        if let Ok(s2) = fs::read_to_string(&energy_path) {
+                            let elapsed = t1.elapsed().as_secs_f64();
+                            if let Ok(e2) = s2.trim().parse::<u64>() {
+                                let delta = if e2 >= e1 {
+                                    e2 - e1
+                                } else {
+                                    let max_e = read_sys(rapl.join("max_energy_range_uj"))
+                                        .and_then(|s| s.parse::<u64>().ok())
+                                        .unwrap_or(0);
+                                    max_e.saturating_sub(e1) + e2
+                                };
+                                if elapsed > 0.0 {
+                                    let w = (delta as f64) / (elapsed * 1_000_000.0);
+                                    return CpuPower::Watts((w * 10.0).round() / 10.0);
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                    return CpuPower::NeedsRoot;
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    CpuPower::Unavailable
 }
 
 pub fn capture_cpu_snapshot(info: &CpuInfo, payload: &mut ApplyPayload) {

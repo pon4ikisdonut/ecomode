@@ -29,7 +29,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             cpu: CpuConfig {
-                governor: Some("powersave".to_string()),
+                governor: Some("schedutil".to_string()),
                 max_freq_mhz: Some(2400),
                 max_perf_pct: Some(65),
                 no_turbo: Some(true),
